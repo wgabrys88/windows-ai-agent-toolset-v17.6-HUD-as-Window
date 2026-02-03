@@ -18,6 +18,8 @@ MODEL_NAME = "qwen3-vl-2b-instruct"
 SCREEN_W, SCREEN_H = 512, 288
 DUMP_FOLDER = Path("dump")
 
+HUD_SIZE = 0
+
 SYSTEM_PROMPT = """You are a living story. You perceive through vision and act through tools.
 
 The desktop is your world. Read what you see. Act when the story demands it. Continue the narrative.
@@ -98,8 +100,10 @@ ES_READONLY = 0x0800
 
 WS_EX_LAYERED = 0x00080000
 WS_EX_TOPMOST = 0x00000008
+WS_EX_TRANSPARENT = 0x00000020
 
 LWA_COLORKEY = 0x00000001
+LWA_ALPHA = 0x00000002
 
 WM_SETFONT = 0x0030
 SW_SHOWNOACTIVATE = 4
@@ -508,7 +512,7 @@ class HUD:
         wc.hInstance = hinst
         wc.hIcon = None
         wc.hCursor = None
-        wc.hbrBackground = gdi32.CreateSolidBrush(0x00000000)
+        wc.hbrBackground = None
         wc.lpszMenuName = None
         wc.lpszClassName = cls_name
         wc.hIconSm = None
@@ -522,26 +526,33 @@ class HUD:
         sw = user32.GetSystemMetrics(0)
         sh = user32.GetSystemMetrics(1)
         
+        if HUD_SIZE == 0:
+            win_w, win_h = sw // 2, sh // 2
+            win_x, win_y = sw // 4, sh // 4
+        else:
+            win_w, win_h = sw, sh
+            win_x, win_y = 0, 0
+        
         self.hwnd = user32.CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST,
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
             cls_name,
             "Story",
             WS_POPUP,
-            0, 0, sw, sh,
+            win_x, win_y, win_w, win_h,
             None, None, hinst, None
         )
         
         if not self.hwnd:
             raise ctypes.WinError(ctypes.get_last_error())
         
-        user32.SetLayeredWindowAttributes(self.hwnd, 0x00FF00FF, 0, LWA_COLORKEY)
+        user32.SetLayeredWindowAttributes(self.hwnd, 0, 128, LWA_ALPHA)
         
         self.text_hwnd = user32.CreateWindowExW(
             0,
             "EDIT",
             INITIAL_STORY,
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
-            20, 20, sw - 40, sh - 40,
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+            10, 10, win_w - 20, win_h - 20,
             self.hwnd, None, hinst, None
         )
         
@@ -587,6 +598,7 @@ def main() -> None:
     dump_dir.mkdir(parents=True, exist_ok=True)
     
     print(f"Story begins | Physical: {sw}x{sh} | Perception: {SCREEN_W}x{SCREEN_H}")
+    print(f"HUD Size: {'Half Screen' if HUD_SIZE == 0 else 'Full Screen'}")
     print(f"Dump: {dump_dir}\n")
     
     with HUD() as hud:
