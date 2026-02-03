@@ -5,6 +5,7 @@ import ctypes
 import ctypes.wintypes as w
 import json
 import struct
+import threading
 import time
 import urllib.request
 import zlib
@@ -76,6 +77,11 @@ try:
 except:
     pass
 
+try:
+    kernel32.LoadLibraryW("Msftedit.dll")
+except:
+    pass
+
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
 WHEEL_DELTA = 120
@@ -90,22 +96,19 @@ KEYEVENTF_UNICODE = 0x0004
 KEYEVENTF_KEYUP = 0x0002
 
 WS_POPUP = 0x80000000
-WS_CHILD = 0x40000000
 WS_VISIBLE = 0x10000000
 WS_VSCROLL = 0x00200000
-WS_BORDER = 0x00800000
 ES_MULTILINE = 0x0004
 ES_AUTOVSCROLL = 0x0040
 ES_READONLY = 0x0800
 
-WS_EX_LAYERED = 0x00080000
 WS_EX_TOPMOST = 0x00000008
+WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 
-LWA_COLORKEY = 0x00000001
-LWA_ALPHA = 0x00000002
-
 WM_SETFONT = 0x0030
+WM_DESTROY = 0x0002
+EM_SETBKGNDCOLOR = 0x0443
 SW_SHOWNOACTIVATE = 4
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
@@ -115,9 +118,7 @@ HWND_TOPMOST = -1
 
 SRCCOPY = 0x00CC0020
 
-HICON = w.HANDLE
-HCURSOR = w.HANDLE
-HBRUSH = w.HANDLE
+WM_USER_UPDATE = 0x0400
 
 class MOUSEINPUT(ctypes.Structure):
     _fields_ = [
@@ -179,29 +180,15 @@ class BITMAPINFO(ctypes.Structure):
         ("bmiColors", w.DWORD * 3)
     ]
 
-WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_long, w.HWND, ctypes.c_uint, w.WPARAM, w.LPARAM)
-
-class WNDCLASSEXW(ctypes.Structure):
+class MSG(ctypes.Structure):
     _fields_ = [
-        ("cbSize", ctypes.c_uint),
-        ("style", ctypes.c_uint),
-        ("lpfnWndProc", WNDPROC),
-        ("cbClsExtra", ctypes.c_int),
-        ("cbWndExtra", ctypes.c_int),
-        ("hInstance", w.HINSTANCE),
-        ("hIcon", HICON),
-        ("hCursor", HCURSOR),
-        ("hbrBackground", HBRUSH),
-        ("lpszMenuName", w.LPCWSTR),
-        ("lpszClassName", w.LPCWSTR),
-        ("hIconSm", HICON)
+        ("hwnd", w.HWND),
+        ("message", ctypes.c_uint),
+        ("wParam", w.WPARAM),
+        ("lParam", w.LPARAM),
+        ("time", w.DWORD),
+        ("pt", w.POINT)
     ]
-
-user32.DefWindowProcW.argtypes = [w.HWND, ctypes.c_uint, w.WPARAM, w.LPARAM]
-user32.DefWindowProcW.restype = ctypes.c_long
-
-user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
-user32.RegisterClassExW.restype = w.ATOM
 
 user32.CreateWindowExW.argtypes = [
     w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
@@ -212,9 +199,6 @@ user32.CreateWindowExW.restype = w.HWND
 
 user32.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
 user32.ShowWindow.restype = w.BOOL
-
-user32.SetLayeredWindowAttributes.argtypes = [w.HWND, w.COLORREF, ctypes.c_byte, w.DWORD]
-user32.SetLayeredWindowAttributes.restype = w.BOOL
 
 user32.SetWindowPos.argtypes = [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
 user32.SetWindowPos.restype = w.BOOL
@@ -239,6 +223,18 @@ user32.SetWindowTextW.restype = w.BOOL
 
 user32.SendMessageW.argtypes = [w.HWND, ctypes.c_uint, w.WPARAM, w.LPARAM]
 user32.SendMessageW.restype = w.LPARAM
+
+user32.PostMessageW.argtypes = [w.HWND, ctypes.c_uint, w.WPARAM, w.LPARAM]
+user32.PostMessageW.restype = w.BOOL
+
+user32.GetMessageW.argtypes = [ctypes.POINTER(MSG), w.HWND, ctypes.c_uint, ctypes.c_uint]
+user32.GetMessageW.restype = w.BOOL
+
+user32.TranslateMessage.argtypes = [ctypes.POINTER(MSG)]
+user32.TranslateMessage.restype = w.BOOL
+
+user32.DispatchMessageW.argtypes = [ctypes.POINTER(MSG)]
+user32.DispatchMessageW.restype = w.LPARAM
 
 gdi32.CreateCompatibleDC.argtypes = [w.HDC]
 gdi32.CreateCompatibleDC.restype = w.HDC
@@ -266,9 +262,6 @@ gdi32.CreateFontW.argtypes = [
     w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.LPCWSTR
 ]
 gdi32.CreateFontW.restype = w.HFONT
-
-gdi32.CreateSolidBrush.argtypes = [w.COLORREF]
-gdi32.CreateSolidBrush.restype = HBRUSH
 
 kernel32.GetModuleHandleW.argtypes = [w.LPCWSTR]
 kernel32.GetModuleHandleW.restype = w.HMODULE
@@ -489,39 +482,15 @@ def call_vlm(png: bytes) -> tuple[str, dict[str, Any]]:
     
     return name, args
 
-def window_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-    return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
-
-_window_proc_callback = WNDPROC(window_proc)
-
 @dataclass(slots=True)
 class HUD:
     hwnd: w.HWND | None = None
-    text_hwnd: w.HWND | None = None
+    thread: threading.Thread | None = None
+    ready_event: threading.Event = threading.Event()
+    stop_event: threading.Event = threading.Event()
     
-    def __enter__(self) -> HUD:
+    def _window_thread(self) -> None:
         hinst = kernel32.GetModuleHandleW(None)
-        cls_name = "StoryHUD"
-        
-        wc = WNDCLASSEXW()
-        wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
-        wc.style = 0
-        wc.lpfnWndProc = _window_proc_callback
-        wc.cbClsExtra = 0
-        wc.cbWndExtra = 0
-        wc.hInstance = hinst
-        wc.hIcon = None
-        wc.hCursor = None
-        wc.hbrBackground = None
-        wc.lpszMenuName = None
-        wc.lpszClassName = cls_name
-        wc.hIconSm = None
-        
-        atom = user32.RegisterClassExW(ctypes.byref(wc))
-        if not atom:
-            last_error = ctypes.get_last_error()
-            if last_error != 1410:
-                raise ctypes.WinError(last_error)
         
         sw = user32.GetSystemMetrics(0)
         sh = user32.GetSystemMetrics(1)
@@ -534,37 +503,26 @@ class HUD:
             win_x, win_y = 0, 0
         
         self.hwnd = user32.CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
-            cls_name,
-            "Story",
-            WS_POPUP,
+            WS_EX_TOPMOST,
+            "EDIT",
+            "",
+            WS_POPUP | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
             win_x, win_y, win_w, win_h,
             None, None, hinst, None
         )
         
         if not self.hwnd:
-            raise ctypes.WinError(ctypes.get_last_error())
-        
-        user32.SetLayeredWindowAttributes(self.hwnd, 0, 128, LWA_ALPHA)
-        
-        self.text_hwnd = user32.CreateWindowExW(
-            0,
-            "EDIT",
-            INITIAL_STORY,
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
-            10, 10, win_w - 20, win_h - 20,
-            self.hwnd, None, hinst, None
-        )
-        
-        if not self.text_hwnd:
-            user32.DestroyWindow(self.hwnd)
-            raise ctypes.WinError(ctypes.get_last_error())
+            self.ready_event.set()
+            return
         
         font = gdi32.CreateFontW(
             -16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Consolas"
         )
         if font:
-            user32.SendMessageW(self.text_hwnd, WM_SETFONT, font, 1)
+            user32.SendMessageW(self.hwnd, WM_SETFONT, font, 1)
+        
+        user32.SendMessageW(self.hwnd, EM_SETBKGNDCOLOR, 0, 0x1E1E1E)
+        user32.SetWindowTextW(self.hwnd, INITIAL_STORY)
         
         user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
         user32.SetWindowPos(
@@ -572,18 +530,35 @@ class HUD:
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
         )
         
+        self.ready_event.set()
+        
+        msg = MSG()
+        while not self.stop_event.is_set():
+            ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if ret == 0 or ret == -1:
+                break
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+    
+    def __enter__(self) -> HUD:
+        self.ready_event.clear()
+        self.stop_event.clear()
+        self.thread = threading.Thread(target=self._window_thread, daemon=True)
+        self.thread.start()
+        self.ready_event.wait(timeout=2.0)
+        time.sleep(0.1)
         return self
     
     def __exit__(self, *_: Any) -> None:
         if self.hwnd:
-            user32.DestroyWindow(self.hwnd)
-            self.hwnd = None
-            self.text_hwnd = None
+            user32.PostMessageW(self.hwnd, WM_DESTROY, 0, 0)
+        self.stop_event.set()
+        if self.thread:
+            self.thread.join(timeout=1.0)
     
     def update(self, story: str) -> None:
-        if self.text_hwnd:
-            user32.SetWindowTextW(self.text_hwnd, story)
         if self.hwnd:
+            user32.SetWindowTextW(self.hwnd, story)
             user32.SetWindowPos(
                 self.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
@@ -618,11 +593,11 @@ def main() -> None:
                 tool, args = call_vlm(png)
                 story = args.get("story", current_story)
                 
-                print(f"[{ts}] {step:03d} | {tool}")
-                print(f"      {story[:100]}...")
+                print(f"\n[{ts}] {step:03d} | {tool}")
+                print(f"{story}\n")
                 
                 if tool == "done":
-                    print("\nStory complete.")
+                    print("Story complete.")
                     break
                 
                 if tool == "click":
